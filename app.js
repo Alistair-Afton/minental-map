@@ -545,6 +545,7 @@ let pushTimer = null;
 function pushRemote() {
   clearTimeout(pushTimer);
   pushTimer = setTimeout(() => {
+    pushTimer = null;
     fetch(REMOTE, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -569,7 +570,9 @@ async function fetchRemote() {
   return null;
 }
 
+let lastEditAt = 0;
 function persist() {
+  lastEditAt = Date.now();
   try { localStorage.setItem(LS_KEY, JSON.stringify(markers)); } catch {}
   localStorage.setItem(LS_VIEW, JSON.stringify({ x: cam.x, z: cam.z, zoom: cam.zoom }));
   pushRemote();
@@ -611,6 +614,21 @@ async function dailyBackup() {
   } catch {}
 }
 
+// Live-ish sync for viewers: poll the shared store every 15 s and
+// adopt remote markers when they differ. Skips while a local push
+// is still debouncing (pushTimer) or within 2 s of a local edit, so
+// a poll can't momentarily revert a just-added marker before its
+// PUT lands. Tab-visible refocus polls immediately.
+async function pollRemote() {
+  if (document.hidden || pushTimer || Date.now() - lastEditAt < 2000) return;
+  const remote = await fetchRemote();
+  if (remote === null) return;
+  if (JSON.stringify(remote) !== JSON.stringify(markers)) {
+    markers = remote;
+    refresh();
+  }
+}
+
 function loadView() {
   try {
     const v = JSON.parse(localStorage.getItem(LS_VIEW) || "null");
@@ -649,6 +667,10 @@ fetch("bounds.json").then(r => r.json()).then(async b => {
   await loadMarkers();
   clampCam(); renderAll(); refresh();
   dailyBackup();
+  setInterval(pollRemote, 15000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) pollRemote();
+  });
 }).catch(() => {
   EMPTY.textContent = "Karte konnte nicht geladen werden (bounds.json fehlt).";
 });
