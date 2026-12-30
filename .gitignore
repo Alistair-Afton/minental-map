@@ -1,0 +1,8 @@
+# Baked PNGs are intermediate output — the site serves .webp only.
+# (4+ GB; reproducible via the maptopdown bake + towebp.py.)
+*.png
+
+# Server log + forensic debug renders
+debug/
+serve.log
+__pycache__/
