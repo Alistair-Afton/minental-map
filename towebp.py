@@ -14,6 +14,8 @@ from PIL import Image
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LEVELS = [str(i) for i in range(9)]
+# Extra tile sets beyond the root pyramid (e.g. hillshade overlay).
+EXTRA_DIRS = ["hill"]
 QUALITY = 90
 
 
@@ -34,8 +36,9 @@ def job(path):
 
 def main():
     jobs = []
-    for lv in LEVELS:
-        d = os.path.join(ROOT, lv)
+    dirs = [os.path.join(ROOT, lv) for lv in LEVELS]
+    dirs += [os.path.join(ROOT, ex, lv) for ex in EXTRA_DIRS for lv in LEVELS]
+    for d in dirs:
         if not os.path.isdir(d):
             continue
         jobs += [os.path.join(d, fn) for fn in os.listdir(d) if fn.endswith(".png")]

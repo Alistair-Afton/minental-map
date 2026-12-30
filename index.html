@@ -16,9 +16,14 @@
   #map { position:absolute; inset:0 400px 0 0; cursor:grab;
     background:#141810; overflow:hidden; }
   #map.dragging { cursor:grabbing; }
-  #under, #layer { position:absolute; inset:0; }
+  #under, #layer, #hill, #pins { position:absolute; inset:0;
+    pointer-events:none; }
   #under { z-index:1; }
   #layer { z-index:2; }
+  #hill { z-index:3; display:none; mix-blend-mode:soft-light; opacity:.9; }
+  #hill.on { display:block; }
+  #pins { z-index:4; }
+  .pin { pointer-events:auto; }
   .tile { position:absolute; user-select:none; pointer-events:none;
     filter:saturate(1.06) brightness(1.02); }
   .pin { position:absolute; width:26px; height:26px; margin:-13px 0 0 -13px;
@@ -131,11 +136,12 @@
 </style>
 </head>
 <body>
-<div id="map"><div id="under"></div><div id="layer"></div><div id="empty">Karte wird geladen …</div></div>
+<div id="map"><div id="under"></div><div id="layer"></div><div id="hill"></div><div id="pins"></div><div id="empty">Karte wird geladen …</div></div>
 <div id="hud">
-  <button id="zin" title="Vergrößern">🔍＋</button>
-  <button id="zout" title="Verkleinern">🔍－</button>
-  <button id="zfit" title="Ganze Karte zeigen">Gesamte Karte</button>
+  <button id="zin" title="Vergrößern (+)">🔍＋</button>
+  <button id="zout" title="Verkleinern (−)">🔍－</button>
+  <button id="zfit" title="Ganze Karte zeigen (0)">Gesamte Karte</button>
+  <button id="hillbtn" title="Höhenrelief ein-/ausblenden (H)">Relief</button>
 </div>
 <div id="coords"></div>
 <div id="side">
@@ -146,6 +152,7 @@
   • Klick auf eine Markierung = bearbeiten<br>
   • Maus gedrückt halten + ziehen = Ansicht verschieben<br>
   • Mausrad = rein/raus zoomen<br>
+  • +/− = zoomen, Pfeile = verschieben, 0 = Gesamte Karte, H = Relief<br>
   • 👁 neben einer Kategorie = deren Markierungen ein-/ausblenden</div>
   <div id="sortbar"><label for="sortsel">Sortieren:</label>
     <select id="sortsel">

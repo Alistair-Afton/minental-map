@@ -89,3 +89,29 @@ textures); `G2RS_NOSIM=1` skips the Daedalus boot — geometry only.
 Marker coordinates are Gothic world cm (`x`, `z`) inside the square
 rect in `bounds.json`. World Y is up; the map is a top-down ortho bake
 with height-buffer occlusion — what you see is what a bird sees.
+
+## Hillshade relief overlay
+
+`hill/` holds a second pyramid baked with `--hillshade`: each pixel
+is a Lambert shade of the interpolated vertex normal (flat terrain =
+neutral grey, slopes toward/away modulate), alpha = coverage. The
+viewer toggles it with the **Relief** button or **H** — it renders
+as a `soft-light` layer above the color tiles. Bake command mirrors
+the color bake with `--hillshade --out <site>/hill`, then
+`towebp.py` picks the `hill/` tree up automatically.
+
+## Marker sync
+
+Markers sync through a kvdb.io bucket as `{markers, tombs}` docs.
+Merge is per-marker last-write-wins on `t` (bumped on every save)
+plus tombstones for deletes — concurrent editors can't wipe each
+other. `localStorage` keeps `{markers, tombs}` as the offline cache.
+A service worker (`sw.js`) caches the app shell + versioned tiles
+(cache-first, immutable per `TILE_V`) and never caches kvdb.io.
+
+## Housekeeping
+
+`python prune.py` (dry-run) / `--apply` deletes tiles that are
+>=99% clear-color or >=98% identical to the parent quadrant —
+missing tiles fall back to the coarser level automatically.
+`pruned.txt` is the manifest.

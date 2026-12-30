@@ -6,6 +6,8 @@
 const MAP = document.getElementById("map");
 const LAYER = document.getElementById("layer");
 const UNDER = document.getElementById("under");
+const HILL = document.getElementById("hill");
+const PINS = document.getElementById("pins");
 const COORDS = document.getElementById("coords");
 const LIST = document.getElementById("list");
 const POP = document.getElementById("pop");
@@ -58,6 +60,11 @@ const badTiles = new Set();
 // the new level's viewport tiles have all arrived — Leaflet-style,
 // no visible reload.
 let underLevel = -1, underUntil = 0;
+// Hillshade overlay: same pyramid under `hill/`, current level
+// only (no fallback — the base map's fallback keeps the view
+// covered while relief tiles stream in).
+let hillOn = false;
+const hillImgs = new Map();
 let rafPending = false;
 // Bump on every tile rebake — appended to tile URLs so browsers and
 // the in-memory img cache can never serve stale pyramid tiles.
@@ -101,8 +108,9 @@ function tileGeom() {
 }
 
 // Render one pyramid level into `layer`, reusing cached <img>s.
-// Returns the number of viewport tiles still loading.
-function renderLevel(layer, cache, L) {
+// `prefix` selects the tile set ("" = color map, "hill/" = relief
+// overlay). Returns the number of viewport tiles still loading.
+function renderLevel(layer, cache, L, prefix, badSet) {
   // This level's own scale — the fallback renders at ITS level,
   // not the rounded current one.
   const sc = Math.pow(2, cam.zoom - L);
@@ -124,8 +132,8 @@ function renderLevel(layer, cache, L) {
   let pending = 0;
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
-      const src = `${L}/${n - 1 - tx}_${ty}.webp?v=${TILE_V}`;
-      if (badTiles.has(src)) continue;
+      const src = `${prefix}${L}/${n - 1 - tx}_${ty}.webp?v=${TILE_V}`;
+      if (badSet.has(src)) continue;
       want.add(src);
       let img = cache.get(src);
       if (!img) {
@@ -138,7 +146,7 @@ function renderLevel(layer, cache, L) {
         img.onerror = () => {
           img.remove();
           cache.delete(src);
-          badTiles.add(src);
+          badSet.add(src);
         };
         cache.set(src, img);
       }
@@ -175,19 +183,21 @@ function renderTiles() {
     }
     tileLevel = L;
   }
-  const pending = renderLevel(LAYER, tileImgs.cur, L);
+  const pending = renderLevel(LAYER, tileImgs.cur, L, "", badTiles);
+  if (hillOn) renderLevel(HILL, hillImgs, L, "hill/", badTiles);
   const keepUnder =
     underLevel >= 0 &&
     underLevel <= B.max_level &&
     (performance.now() < underUntil || pending > 0);
   if (keepUnder) {
-    renderLevel(UNDER, tileImgs.under, underLevel);
+    renderLevel(UNDER, tileImgs.under, underLevel, "", badTiles);
   } else {
     UNDER.innerHTML = "";
     tileImgs.under.clear();
     underLevel = -1;
   }
   EMPTY.style.display = "none";
+  prefetchTiles();
 }
 
 function scheduleRender() {
@@ -216,7 +226,7 @@ function renderMarkers() {
     lb.className = "pin-label"; lb.textContent = m.name || "(unbenannt)";
     el.appendChild(lb);
     el.addEventListener("click", ev => { ev.stopPropagation(); select(m.id); });
-    LAYER.appendChild(el);
+    PINS.appendChild(el);
   }
 }
 
@@ -355,7 +365,8 @@ window.addEventListener("mousemove", ev => {
   clampCam(); scheduleRender();
 });
 window.addEventListener("mouseup", ev => {
-  if (drag && !drag.moved && ev.target === MAP || (drag && !drag.moved && ev.target.id === "layer")) {
+  const emptyHit = ev.target === MAP || ["under", "layer", "hill", "pins"].includes(ev.target.id);
+  if (drag && !drag.moved && emptyHit) {
     const r = MAP.getBoundingClientRect();
     const [wx, wz] = s2w(ev.clientX - r.left, ev.clientY - r.top);
     addMarker(wx, wz);
@@ -454,9 +465,9 @@ document.getElementById("popsave").addEventListener("click", () => {
   popFor.cat = document.getElementById("popcat").value.trim();
   popFor.color = popColor;
   popFor.shape = popShape;
+  popFor.t = Date.now();   // last-write-wins merge key — bump on every save
   if (!popFor.id) {
     popFor.id = "m" + Date.now().toString(36);
-    popFor.t = Date.now();
     markers.push(popFor);
   }
   persist(); closePop(); refresh();
@@ -494,6 +505,8 @@ function select(id) {
 
 function del(id) {
   markers = markers.filter(m => m.id !== id);
+  tombs[id] = Date.now();              // deletion propagates via tombstone
+  pruneTombs();
   if (sel === id) sel = null;
   persist(); refresh();
 }
@@ -510,6 +523,40 @@ const LS_KEY = "minental-marks-v1";
 const LS_VIEW = "minental-view-v1";
 const LS_UI = "minental-ui-v1";
 let remoteRev = 0;
+// Tombstones: id -> delete timestamp. A marker survives the merge
+// only if its own `t` is newer than the tombstone for its id — so
+// two editors deleting/editing concurrently can't resurrect or
+// silently drop each other's work (last-writer per marker wins).
+let tombs = {};
+const TOMB_CAP = 500;
+function pruneTombs() {
+  const ids = Object.keys(tombs);
+  if (ids.length <= TOMB_CAP) return;
+  ids.sort((a, b) => tombs[a] - tombs[b]);
+  for (const id of ids.slice(0, ids.length - TOMB_CAP)) delete tombs[id];
+}
+
+// Three-way-free merge of two docs {markers, tombs}: union by id,
+// newest `t` wins per marker, tombstones suppress older copies.
+function mergeDocs(a, b) {
+  const t = {};
+  for (const src of [a.tombs, b.tombs]) {
+    if (!src) continue;
+    const entries = Array.isArray(src) ? src.map(e => [e.id, e.t]) : Object.entries(src);
+    for (const [id, ts] of entries) if ((t[id] || 0) < ts) t[id] = ts;
+  }
+  const byId = new Map();
+  for (const m of [...(a.markers || []), ...(b.markers || [])]) {
+    const cur = byId.get(m.id);
+    if (!cur || (m.t || 0) >= (cur.t || 0)) byId.set(m.id, m);
+  }
+  const markers = [...byId.values()].filter(m => (m.t || 0) > (t[m.id] || 0));
+  const tombs = {};
+  for (const [id, ts] of Object.entries(t)) {
+    if (!byId.has(id) || (byId.get(id).t || 0) <= ts) tombs[id] = ts;
+  }
+  return { markers, tombs };
+}
 
 function persistUi() {
   try {
@@ -549,7 +596,7 @@ function pushRemote() {
     fetch(REMOTE, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ markers, rev: ++remoteRev }),
+      body: JSON.stringify({ markers, tombs, rev: ++remoteRev }),
     }).catch(() => {});
   }, 800);
 }
@@ -564,7 +611,7 @@ async function fetchRemote() {
     const d = await r.json();
     if (d && Array.isArray(d.markers)) {
       remoteRev = d.rev | 0;
-      return d.markers;
+      return { markers: d.markers, tombs: d.tombs || {} };
     }
   } catch {}
   return null;
@@ -573,29 +620,41 @@ async function fetchRemote() {
 let lastEditAt = 0;
 function persist() {
   lastEditAt = Date.now();
-  try { localStorage.setItem(LS_KEY, JSON.stringify(markers)); } catch {}
+  try { localStorage.setItem(LS_KEY, JSON.stringify({ markers, tombs })); } catch {}
   localStorage.setItem(LS_VIEW, JSON.stringify({ x: cam.x, z: cam.z, zoom: cam.zoom }));
   pushRemote();
 }
 
-function loadLocalMarkers() {
-  try { return JSON.parse(localStorage.getItem(LS_KEY) || "[]"); }
-  catch { return []; }
+function loadLocalDoc() {
+  try {
+    const d = JSON.parse(localStorage.getItem(LS_KEY) || "null");
+    if (d && Array.isArray(d.markers)) return { markers: d.markers, tombs: d.tombs || {} };
+    if (Array.isArray(d)) return { markers: d, tombs: {} };   // pre-merge format
+  } catch {}
+  return { markers: [], tombs: {} };
 }
 
 async function loadMarkers() {
   const remote = await fetchRemote();
   if (remote === null) {
-    markers = loadLocalMarkers();          // offline → local cache
+    const d = loadLocalDoc();        // offline → local cache
+    markers = d.markers; tombs = d.tombs;
     return;
   }
-  const local = loadLocalMarkers();
-  if (remote.length === 0 && local.length > 0) {
+  const local = loadLocalDoc();
+  if (remote.markers.length === 0 && Object.keys(remote.tombs).length === 0 && local.markers.length > 0) {
     // First migration: local marks predate the shared store.
-    markers = local;
+    markers = local.markers; tombs = local.tombs;
     pushRemote();
-  } else {
-    markers = remote;                      // shared store is truth
+    return;
+  }
+  const merged = mergeDocs(local, remote);
+  markers = merged.markers; tombs = merged.tombs;
+  // If our side knew something the remote didn't (offline edits,
+  // deletes), push the merged doc back up.
+  if (JSON.stringify(merged.markers) !== JSON.stringify(remote.markers) ||
+      JSON.stringify(merged.tombs) !== JSON.stringify(remote.tombs)) {
+    pushRemote();
   }
 }
 
@@ -623,9 +682,16 @@ async function pollRemote() {
   if (document.hidden || pushTimer || Date.now() - lastEditAt < 2000) return;
   const remote = await fetchRemote();
   if (remote === null) return;
-  if (JSON.stringify(remote) !== JSON.stringify(markers)) {
-    markers = remote;
+  const merged = mergeDocs({ markers, tombs }, remote);
+  if (JSON.stringify(merged.markers) !== JSON.stringify(markers) ||
+      JSON.stringify(merged.tombs) !== JSON.stringify(tombs)) {
+    markers = merged.markers; tombs = merged.tombs;
     refresh();
+  }
+  // Our merged state is newer than what the store holds → publish it.
+  if (JSON.stringify(merged.markers) !== JSON.stringify(remote.markers) ||
+      JSON.stringify(merged.tombs) !== JSON.stringify(remote.tombs)) {
+    pushRemote();
   }
 }
 
@@ -652,8 +718,69 @@ document.getElementById("zfit").onclick = () => {
   cam.zoom = Math.max(ZMIN, Math.min(B.max_level + ZMAX_EXTRA, Math.log2(fit)));
   scheduleRender();
 };
+document.getElementById("hillbtn").onclick = toggleHill;
+
+// Service worker: repeat visits + offline read access. Registered
+// last so a SW bug can never block the app.
+if ("serviceWorker" in navigator) {
+  addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+}
+// Warm the browser cache with the tile ring just outside the
+// viewport — the next pan/zoom then paints from memory.
+let prefetchTimer = null;
+function prefetchTiles() {
+  if (prefetchTimer) return;
+  prefetchTimer = setTimeout(() => {
+    prefetchTimer = null;
+    const L = tileLevel;
+    if (L < 0) return;
+    const sc = Math.pow(2, cam.zoom - L);
+    const tilePx = B.tile_px * sc;
+    const r = MAP.getBoundingClientRect();
+    const n = Math.pow(2, L);
+    const k = (B.tile_px * Math.pow(2, L)) / B.size;
+    const px = (B.max_x - cam.x) * k, pz = (cam.z - B.min_z) * k;
+    const cx = r.width / 2 - px * sc, cy = r.height / 2 - pz * sc;
+    const x0 = Math.max(0, Math.floor(-cx / tilePx) - 2);
+    const y0 = Math.max(0, Math.floor(-cy / tilePx) - 2);
+    const x1 = Math.min(n - 1, Math.ceil((r.width - cx) / tilePx) + 2);
+    const y1 = Math.min(n - 1, Math.ceil((r.height - cy) / tilePx) + 2);
+    for (const [prefix, cache] of [["", tileImgs.cur], ["hill/", hillImgs]]) {
+      if (prefix === "hill/" && !hillOn) continue;
+      for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+        const src = `${prefix}${L}/${n - 1 - tx}_${ty}.webp?v=${TILE_V}`;
+        if (badTiles.has(src) || cache.has(src)) continue;
+        const im = new Image();
+        im.src = src;
+      }
+    }
+  }, 600);
+}
+
+function toggleHill() {
+  hillOn = !hillOn;
+  HILL.classList.toggle("on", hillOn);
+  document.getElementById("hillbtn").classList.toggle("on", hillOn);
+  scheduleRender();
+}
+
 window.addEventListener("keydown", ev => {
-  if (ev.key === "Escape") { closePop(); sel = null; refresh(); }
+  const tag = ev.target && ev.target.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (ev.key === "Escape") { closePop(); sel = null; refresh(); return; }
+  if (ev.key === "+" || ev.key === "=") { cam.zoom = Math.min(B.max_level + ZMAX_EXTRA, cam.zoom + 1); scheduleRender(); }
+  else if (ev.key === "-" || ev.key === "_") { cam.zoom = Math.max(ZMIN, cam.zoom - 1); scheduleRender(); }
+  else if (ev.key === "0") { document.getElementById("zfit").click(); }
+  else if (ev.key === "h" || ev.key === "H") { toggleHill(); }
+  else if (ev.key.startsWith("Arrow")) {
+    const step = (B.size * Math.pow(2, cam.zoom)) / B.tile_px / 8;
+    if (ev.key === "ArrowLeft") cam.x += step;
+    else if (ev.key === "ArrowRight") cam.x -= step; // mirrored X
+    else if (ev.key === "ArrowUp") cam.z -= step;
+    else cam.z += step;
+    clampCam(); scheduleRender();
+    ev.preventDefault();
+  }
 });
 window.addEventListener("resize", scheduleRender);
 
